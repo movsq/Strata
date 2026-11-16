@@ -739,8 +739,8 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         raise ValueError("chat_template_kwargs must be an object")
     for k, v in ctk.items():
         if k == "enable_thinking" and not v:
-            kwargs = {"enable_thinking": False}
-        elif k in ("reasoning_effort", "thinking_mode") and "enable_thinking" not in kwargs:
+            kwargs["enable_thinking"] = False
+        elif k in ("reasoning_effort", "thinking_mode"):
             kwargs.update(effort_kwargs(v))
     return _env_to_user(_late_system_to_user(messages)), tools, kwargs
 
