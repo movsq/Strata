@@ -138,7 +138,9 @@ public:
     void resize_for_overwrite(size_t n) { resize_impl(n, nullptr); }
 
     // Allocation ranges include the spare capacity in the final segment.
+    // A file-backed buffer has no allocations to show: refuse, so the swap that reads them falls back.
     template<class Fn> bool visit_allocations(Fn fn) const {
+        if (reader_) return false;
         for (size_t i = 0; i < segments_.size(); ++i)
             if (!fn(segments_[i].data(), segments_[i].capacity(), i)) return false;
         return true;
