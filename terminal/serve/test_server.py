@@ -4905,6 +4905,31 @@ class ThinkingBudget(unittest.TestCase):
         return self.post("/v1/chat/completions", {"model": "m", "messages": [{"role": "user", "content": "2+2?"}],
                                                   "max_tokens": 400, **extra})
 
+    def test_the_soft_budget_writes_its_reminder_once_and_the_thinking_goes_on(self):
+        """dotware: reasoning_budget_soft_tokens writes its message into the reasoning, which goes on to the hard
+        budget, closed with reasoning_budget_message; each continues from a prefix the engine holds."""
+        code, b = self.openai(reasoning_budget_tokens=20, reasoning_budget_soft_tokens=10,
+                              reasoning_budget_soft_message=" [Reminder]", reasoning_budget_message=" Out.")
+        self.assertEqual(code, 200, b)
+        msg = b["choices"][0]["message"]
+        t = ThinkingEngine.THOUGHT[:10]
+        self.assertEqual(msg["reasoning_content"], t + " [Reminder]" + t + " Out.\n")
+        self.assertEqual(msg["content"], ThinkingEngine.ANSWER)
+        first, second, third = self.engine.prompts
+        self.assertEqual(second, first + self.tok.encode(t + " [Reminder]"))
+
+    def test_a_soft_budget_without_a_message_or_past_the_hard_one_is_ignored(self):
+        """dotware: the soft stage needs its message and must come before the hard budget; otherwise only the hard one acts."""
+        from serve.server import REASONING_WRAP_UP
+        for extra in ({"reasoning_budget_soft_tokens": 10}, {"reasoning_budget_soft_tokens": 20, "reasoning_budget_soft_message": " [R]"}):
+            with self.subTest(**extra):
+                self.engine.prompts.clear()
+                code, b = self.openai(reasoning_budget_tokens=20, **extra)
+                self.assertEqual(code, 200, b)
+                self.assertEqual(b["choices"][0]["message"]["reasoning_content"],
+                                 ThinkingEngine.THOUGHT[:20] + REASONING_WRAP_UP.split("</think>")[0])
+                self.assertEqual(len(self.engine.prompts), 2)
+
     def test_off_by_default(self):
         code, b = self.openai()
         self.assertEqual(code, 200, b)

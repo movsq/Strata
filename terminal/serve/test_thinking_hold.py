@@ -322,6 +322,26 @@ class SamplerObject(HoldCase):
         self.assertEqual(sampling[HOLD_KEY], (3, 5))
 
 
+class SoftHold(HoldCase):
+    def test_the_soft_budget_holds_first_and_each_pass_continues_from_the_live_session(self):
+        """dotware: with a soft budget the engine's hold stops at it; the reminder goes in, the next pass holds at the
+        hard budget, and every pass reuses all but the last token the previous one sent."""
+        self.start()
+        reminder = " [Reminder]"
+        got = self.chat(reasoning_budget_tokens=20, reasoning_budget_soft_tokens=8, reasoning_budget_soft_message=reminder)
+        think_end = self.tok.encode("</think>", parse_special=True)[0]
+        p = self.engine.passes
+        self.assertEqual(len(p), 3)
+        self.assertEqual((p[0]["hold"], p[0]["sent"], p[0]["finish"]), ((8, think_end), 8, "hold"))
+        self.assertEqual(p[1]["reused"], p[0]["prompt"] + 8 - 1)
+        self.assertEqual(p[1]["read"], 1 + len(self.tok.encode(reminder)))
+        self.assertEqual((p[1]["hold"], p[1]["finish"]), ((12, think_end), "hold"))
+        self.assertEqual(p[2]["reused"], p[1]["prompt"] + 12 - 1)
+        self.assertIsNone(p[2]["hold"])
+        thought = WindowEngine.THOUGHT
+        self.assertEqual(got, (thought[:8] + reminder + thought[:12] + REASONING_WRAP_UP.split("</think>")[0], WindowEngine.ANSWER))
+
+
 class HoldKey(unittest.TestCase):
     def test_the_gen_key(self):
         self.assertEqual(StrataEngine.sampling_keys({HOLD_KEY: (512, 248069)}), " hold=512:248069")

@@ -6152,6 +6152,15 @@ class Service:
         # (the request's or the answer room's) applies to every request: the parser reports the hidden block (`reasoning_now`)
         think_budget = thinking or self.inkling
         budget = self.reasoning_budget(sampling, announce=True) if think_budget else None
+        # dotware: llama.cpp's soft stage (reasoning_budget_soft_tokens + _soft_message, written into the reasoning once,
+        # which goes on) and its reasoning_budget_message (written before </think> in place of the wrap-up sentence)
+        soft = (sampling or {}).get("reasoning_budget_soft_tokens") if budget else None
+        soft_text = (sampling or {}).get("reasoning_budget_soft_message")
+        if not (isinstance(soft, int) and not isinstance(soft, bool) and 0 < soft < budget
+                and isinstance(soft_text, str) and soft_text):
+            soft = None
+        close_text = (sampling or {}).get("reasoning_budget_message")
+        close_text = close_text if isinstance(close_text, str) and close_text else None
         room_cap = INKLING_ROOM_MIN_CAP if self.inkling else ANSWER_ROOM_MIN_CAP     # Inkling: whatever max_tokens, the answer keeps its share
         if think_budget and not budget and self.answer_room and max_new and max_new >= room_cap:
             # 0.1.45: max_tokens counts the thinking too.  A client that caps the reply at 8192 (the desktop agent's
@@ -6365,7 +6374,7 @@ class Service:
                         held = hold_end is not None and budget is not None
                         if held:   # the reasoning tokens left before the budget (at least one: a cut not yet clean)
                             pass_sampling = {k: v for k, v in (sampling or {}).items() if k != HOLD_KEY}   # (a copy: the hold is this pass's own)
-                            pass_sampling[HOLD_KEY] = (max(1, int(budget) - thought), int(hold_end))
+                            pass_sampling[HOLD_KEY] = (max(1, int(soft or budget) - thought), int(hold_end))   # (dotware: the soft stage stops first)
                         elif sampling and HOLD_KEY in sampling:   # (never a client's: strip it from a copy)
                             pass_sampling = {k: v for k, v in sampling.items() if k != HOLD_KEY}
                         else:
@@ -6382,6 +6391,7 @@ class Service:
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                        nudge = False                   # dotware: the soft budget is reached
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
                         try:
@@ -6462,6 +6472,9 @@ class Service:
                                     # at a clean point: no tag held back, no character split across tokens
                                     if thought >= budget and parser.clean and not detok.pending():
                                         wrap = True
+                                        break
+                                    if soft and thought >= soft and parser.clean and not detok.pending():
+                                        nudge = True
                                         break
                                 if force:
                                     if any(ev.kind in ("tool_start", "tool_call") for ev in evs):
@@ -6586,7 +6599,7 @@ class Service:
                                 prompt = prompt + seg + extra
                                 finish = "length"
                                 continue
-                        if (held and not (wrap or opens) and not cancel.is_set() and finish != "stop" and not repeated
+                        if (held and not (wrap or opens or nudge) and not cancel.is_set() and finish != "stop" and not repeated
                                 and not looped and n < max_new and segments and segments[-1].get("finish") == "hold"
                                 and len(segments) > segments_before):
                             # the engine stopped at the hold but the cut is not clean yet (a character split across
@@ -6637,7 +6650,7 @@ class Service:
                                     finish = "length"
                                     continue
                             break
-                        if not (wrap or opens) or cancel.is_set():
+                        if not (wrap or opens or nudge) or cancel.is_set():
                             break
                         # #123: the thinking reached reasoning_budget_tokens.  Close it the way the model would (a
                         # short wrap-up and </think>) and let it answer: the next pass's prompt is this one plus what
@@ -6657,10 +6670,14 @@ class Service:
                                     opener = INKLING_ANSWER_OPENER
                             else:
                                 budget = st["thinking_budget"] = None
-                            text = (getattr(parser, "wrap_up", None) or REASONING_WRAP_UP) + opener + (force or "")
+                            wrap_up = getattr(parser, "wrap_up", None) or (close_text + REASONING_CLOSE if close_text else REASONING_WRAP_UP)
+                            text = wrap_up + opener + (force or "")
+                            force = None
+                        elif nudge:
+                            soft, text = None, soft_text        # (a forced call still waits for the thinking to end)
                         else:
                             text = "\n" * (2 - (len(tail) - len(tail.rstrip("\n")))) + force
-                        force = None
+                            force = None
                         extra = self.tok.encode(text, parse_special=True)
                         short = getattr(parser, "wrap_up_short", None)
                         if wrap and short and max_new - n - len(extra) < max(8, (max_new - n) // 2):
@@ -6671,6 +6688,8 @@ class Service:
                             print(f"[strata] thinking budget reached ({reached} tokens): wrapping up the thinking"
                                   + (" (a thinking turn the model opened again: the answer is opened too)" if opener else ""),
                                   flush=True)
+                        if nudge:
+                            print(f"[strata] soft thinking budget reached ({thought} tokens): reminder written", flush=True)
                         for t in extra:
                             n += 1
                             raw_ids.append(t)
